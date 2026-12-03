@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(errpp)
+
+include("${CMAKE_CURRENT_LIST_DIR}/logppTargets.cmake")
+
+check_required_components(logpp)

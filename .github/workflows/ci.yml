@@ -1,0 +1,224 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.name }} (c++${{ matrix.std }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-gcc, os: ubuntu-latest, cc: gcc, cxx: g++}
+          - {name: linux-clang, os: ubuntu-latest, cc: clang, cxx: clang++}
+          - {name: windows-msvc, os: windows-latest}
+        std: [20, 23]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # log++ 依赖同族的 err++（错误类型）与 json++（仅测试用）。
+      # CI 里把两个仓库检出到 deps/ 下，先装到临时前缀，再构建本仓库。
+      - name: 检出依赖（err++）
+        uses: actions/checkout@v7
+        with:
+          repository: lcylpzls/errpp
+          path: deps/errpp
+
+      - name: 检出依赖（json++）
+        uses: actions/checkout@v7
+        with:
+          repository: lcylpzls/jsonpp
+          path: deps/jsonpp
+
+      - name: 安装依赖并构建测试（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          PREFIX=$PWD/_prefix
+          cmake -S deps/errpp -B deps/errpp/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DERRPP_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build deps/errpp/build && cmake --install deps/errpp/build
+          cmake -S deps/jsonpp -B deps/jsonpp/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DJSONPP_BUILD_DEMO=OFF \
+            -DJSONPP_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build deps/jsonpp/build && cmake --install deps/jsonpp/build
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLOGPP_CXX_STANDARD=${{ matrix.std }} \
+            -DCMAKE_PREFIX_PATH=$PREFIX \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build build
+          ctest --test-dir build --timeout 120 --output-on-failure
+
+      - name: 安装依赖并构建测试（Windows）
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          set "PREFIX=%CD%/_prefix"
+          cmake -S deps/errpp -B deps/errpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DERRPP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="%PREFIX%" || exit /b 1
+          cmake --build deps/errpp/build || exit /b 1
+          cmake --install deps/errpp/build || exit /b 1
+          cmake -S deps/jsonpp -B deps/jsonpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJSONPP_BUILD_DEMO=OFF -DJSONPP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="%PREFIX%" || exit /b 1
+          cmake --build deps/jsonpp/build || exit /b 1
+          cmake --install deps/jsonpp/build || exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOGPP_CXX_STANDARD=${{ matrix.std }} -DCMAKE_PREFIX_PATH="%PREFIX%" || exit /b 1
+          cmake --build build || exit /b 1
+          ctest --test-dir build --timeout 120 --output-on-failure || exit /b 1
+
+  sanitizers:
+    name: 消毒器（ASan+UBSan / TSan）
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: asan, cxx: clang++, flags: '-fsanitize=address,undefined -fno-omit-frame-pointer'}
+          - {name: tsan, cxx: g++, flags: '-fsanitize=thread'}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 检出依赖（err++）
+        uses: actions/checkout@v7
+        with:
+          repository: lcylpzls/errpp
+          path: deps/errpp
+
+      - name: 检出依赖（json++）
+        uses: actions/checkout@v7
+        with:
+          repository: lcylpzls/jsonpp
+          path: deps/jsonpp
+
+      - name: 构建并测试（${{ matrix.name }}）
+        run: |
+          PREFIX=$PWD/_prefix
+          cmake -S deps/errpp -B deps/errpp/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DERRPP_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build deps/errpp/build && cmake --install deps/errpp/build
+          cmake -S deps/jsonpp -B deps/jsonpp/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DJSONPP_BUILD_DEMO=OFF \
+            -DJSONPP_BUILD_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX=$PREFIX -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build deps/jsonpp/build && cmake --install deps/jsonpp/build
+
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.flags }}" \
+            -DCMAKE_PREFIX_PATH=$PREFIX
+          cmake --build build
+          ctest --test-dir build --timeout 180 --output-on-failure
+
+  install-check:
+    name: 安装与消费验证（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 检出依赖（err++）
+        uses: actions/checkout@v7
+        with:
+          repository: lcylpzls/errpp
+          path: deps/errpp
+
+      - name: 检出依赖（json++）
+        uses: actions/checkout@v7
+        with:
+          repository: lcylpzls/jsonpp
+          path: deps/jsonpp
+
+      - name: 安装全部三个库（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          PREFIX=$PWD/_prefix
+          cmake -S deps/errpp -B deps/errpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DERRPP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=$PREFIX
+          cmake --build deps/errpp/build && cmake --install deps/errpp/build
+          cmake -S deps/jsonpp -B deps/jsonpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJSONPP_BUILD_DEMO=OFF -DJSONPP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX=$PREFIX
+          cmake --build deps/jsonpp/build && cmake --install deps/jsonpp/build
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOGPP_BUILD_TESTS=OFF -DLOGPP_BUILD_BENCH=OFF -DCMAKE_PREFIX_PATH=$PREFIX -DCMAKE_INSTALL_PREFIX=$PREFIX
+          cmake --build build && cmake --install build
+
+      - name: 安装全部三个库（Windows）
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          set "PREFIX=%CD%/_prefix"
+          cmake -S deps/errpp -B deps/errpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DERRPP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="%PREFIX%" || exit /b 1
+          cmake --build deps/errpp/build || exit /b 1
+          cmake --install deps/errpp/build || exit /b 1
+          cmake -S deps/jsonpp -B deps/jsonpp/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DJSONPP_BUILD_DEMO=OFF -DJSONPP_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="%PREFIX%" || exit /b 1
+          cmake --build deps/jsonpp/build || exit /b 1
+          cmake --install deps/jsonpp/build || exit /b 1
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLOGPP_BUILD_TESTS=OFF -DLOGPP_BUILD_BENCH=OFF -DCMAKE_PREFIX_PATH="%PREFIX%" -DCMAKE_INSTALL_PREFIX="%PREFIX%" || exit /b 1
+          cmake --build build || exit /b 1
+          cmake --install build || exit /b 1
+
+      - name: 生成消费工程
+        shell: bash
+        run: |
+          mkdir -p _consumer
+          cat > _consumer/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.28)
+          project(consumer LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 23)
+          find_package(logpp REQUIRED)
+          add_executable(consumer main.cc)
+          target_link_libraries(consumer PRIVATE logpp::logpp)
+          EOF
+          cat > _consumer/main.cc <<'EOF'
+          #include <cstdio>
+          #include <string>
+          #include "logpp/builder.hh"
+          int main() {
+            std::string captured;
+            auto built = logpp::Builder{}
+              .Writer([&captured](std::string_view line) { captured.append(line); },
+                      logpp::Level::kInfo)
+              .Build();
+            if (!built.has_value()) return 1;
+            built->Write(logpp::Level::kInfo, "hello");
+            built->Flush();
+            std::printf("%s", captured.c_str());
+            return captured.empty() ? 1 : 0;
+          }
+          EOF
+
+      - name: 构建并运行消费工程（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S _consumer -B _consumer/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=$PWD/_prefix
+          cmake --build _consumer/build
+          ./_consumer/build/consumer
+
+      - name: 构建并运行消费工程（Windows）
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSPATH=%%i"
+          call "%VSPATH%\VC\Auxiliary\Build\vcvars64.bat" >nul
+          cmake -S _consumer -B _consumer/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="%CD%/_prefix" || exit /b 1
+          cmake --build _consumer/build || exit /b 1
+          _consumer\build\consumer.exe || exit /b 1
