@@ -111,6 +111,34 @@ logger->Write(logpp::Level::kInfo, "服务启动",
   导致每行十几次真实调用；加 `__forceinline` 后文本编码从 41.4 ns 降到 27.6 ns。
 - 数字来自 `benchmarks/bench.cc` 与本机 `go test -bench`，**不作为对外承诺**。
 
+## 质量门禁
+
+CI（`.github/workflows/ci.yml`）每个提交都跑：
+
+| 关卡 | 内容 | 结果 |
+| --- | --- | --- |
+| 构建矩阵 | linux-gcc / linux-clang / windows-msvc × C++20 / C++23 | 6/6 通过 |
+| 消毒器 | ASan + UBSan + LeakSanitizer（Clang）、TSan（GCC） | 全部通过，无报告 |
+| 安装消费 | 双平台安装三库后用 `find_package(logpp)` 构建并运行示例 | 通过 |
+
+本地额外跑的静态分析（Linux，GCC 14.2 / Clang 19.1）：
+
+| 工具 | 结果 |
+| --- | --- |
+| cppcheck（warning/performance/portability） | 无告警 |
+| `clang++ --analyze` | 无告警 |
+| `g++ -fanalyzer` | 6 条 `use of uninitialized value '<unknown>'`，集中在 `Logger` 拷贝处；`<unknown>` 与成员均有初始化（`inline_{}` / `inline_size_ = 0` / `shared_ptr` / `string`）不符，判为 GCC 分析器误报，已补拷贝用例覆盖 |
+
+并发与内存契约（有对应测试或工具证据）：
+
+| 项 | 结论 | 证据 |
+| --- | --- | --- |
+| 热路径无锁 | `Logger::Write` 全路径不加锁，只有异步文件通道的队列用 mutex + 条件变量 | `include/logpp/` 里只有 `file_appender.hh`、`sampler.hh`、`logger.hh` 出现同步原语；TSan 无报告 |
+| 热路径零分配 | 级别判断、编码、字段归并、写出全程不分配 | `alloc_test`：替换全局 `operator new` 计数，1000 次写入 = 0 次分配 |
+| 零拷贝 | 编码结果直接写在 `Buffer` 的内联区，通道拿到的是指向该区的 `string_view` | `ZeroCopy.BufferViewPointsIntoInlineStorage` 断言视图指针等于缓冲起始地址 |
+| 背压而非丢弃 | 异步队列满时写入方阻塞等待空槽 | `AsyncBackpressureKeepsAllLines`：4 槽队列写 200 行，全部落盘 |
+| 关闭语义 | `Close()` 排空队列 + fsync + 关句柄，可重入 | `AsyncCloseDrainsPending`、`CloseIsIdempotent` |
+
 ## 与 logx 的关系
 
 logx 的每项能力都要经过一次归类，不允许静默继承，也不允许静默丢弃。四栏归类如下：
