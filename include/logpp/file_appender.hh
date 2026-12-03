@@ -84,6 +84,7 @@ class FileAppender final : public Appender {
   explicit FileAppender(FileOptions options);
 
  private:
+  /// 启动后台写入线程（同步模式直接返回 true）。
   [[nodiscard]] bool Start();
   [[nodiscard]] bool OpenNew();
   void CloseHandle();

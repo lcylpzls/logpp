@@ -125,7 +125,10 @@ FileAppender::Open(FileOptions options) {
     return errpp::unexpected(errpp::Error(
         kFileOpenFailed, errpp::Kind::kUnavailable, "无法创建日志文件"));
   }
-  appender->Start();
+  if (!appender->Start()) {
+    return errpp::unexpected(errpp::Error(
+        kFileOpenFailed, errpp::Kind::kUnavailable, "无法启动写入线程"));
+  }
   return appender;
 }
 
