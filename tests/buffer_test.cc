@@ -13,6 +13,18 @@ TEST(Buffer, AppendsWithinInlineCapacity) {
   EXPECT_EQ(buffer.Size(), std::size_t{11});
 }
 
+// 回归：短串快路径按位拆解拷贝，曾漏掉 n == 8 导致 8 字节串被吞掉。
+TEST(Buffer, CopiesEveryLengthUpToEight) {
+  for (int n = 0; n <= 8; ++n) {
+    const std::string input(static_cast<std::size_t>(n), 'x');
+    logpp::Buffer buffer;
+    buffer.Clear();
+    buffer.Append(std::string_view(input));
+    EXPECT_EQ(buffer.View(), std::string_view(input))
+        << "长度 " << n << " 拷贝错误";
+  }
+}
+
 TEST(Buffer, ClearResets) {
   logpp::Buffer buffer;
   buffer.Append(std::string_view("abc"));

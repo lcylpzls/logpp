@@ -60,6 +60,17 @@ class Buffer {
       // 短串（<=8）：直接按长度分支，几条 mov 搞定。
       char* dst = inline_ + size_;
       const char* src = text.data();
+      // 定长拷贝：每条分支都是常量长度，编译成几条 mov，不调用变长 memcpy。
+      //
+      // GCC 在强制内联之后会把「n 可能是 8」的死分支也保留下来，进而对
+      // 5 字节字面量报 -Warray-bounds / -Wstringop-overread。这是误报：
+      // 分支由 n 决定，n == 8 时源串必然有 8 字节。此处定点屏蔽这两个告警，
+      // 范围仅限本函数，其它告警照常。
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#endif
       switch (n) {
         case 8: std::memcpy(dst, src, 8); break;
         case 7: std::memcpy(dst, src, 7); break;
@@ -71,6 +82,9 @@ class Buffer {
         case 1: dst[0] = src[0]; break;
         case 0: break;
       }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
       size_ += n;
       return;
     }
