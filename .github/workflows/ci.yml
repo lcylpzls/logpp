@@ -11,12 +11,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # 显式列出 6 个组合：只用 include + 独立轴时，GitHub 不会生成笛卡尔积，
+      # 实测 linux-gcc / linux-clang 两个组合会被静默丢掉（首轮 CI 只跑了 Windows）。
       matrix:
         include:
-          - {name: linux-gcc, os: ubuntu-latest, cc: gcc, cxx: g++}
-          - {name: linux-clang, os: ubuntu-latest, cc: clang, cxx: clang++}
-          - {name: windows-msvc, os: windows-latest}
-        std: [20, 23]
+          - {name: linux-gcc, os: ubuntu-latest, cc: gcc, cxx: g++, std: 20}
+          - {name: linux-gcc, os: ubuntu-latest, cc: gcc, cxx: g++, std: 23}
+          - {name: linux-clang, os: ubuntu-latest, cc: clang, cxx: clang++, std: 20}
+          - {name: linux-clang, os: ubuntu-latest, cc: clang, cxx: clang++, std: 23}
+          - {name: windows-msvc, os: windows-latest, std: 20}
+          - {name: windows-msvc, os: windows-latest, std: 23}
 
     steps:
       - uses: actions/checkout@v7
